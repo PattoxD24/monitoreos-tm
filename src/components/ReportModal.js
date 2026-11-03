@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx-js-style';
-import { getPlanDeEstudiosFromRow, getSubjectSemester, getSubjectKeyFromRow } from '@/Utils/subjectIdentity';
+import { getPlanDeEstudiosFromRow, getSubjectSemester, getSubjectKeyFromRow, getSubjectSemesterFromRow, getSubjectNameFromRow } from '@/Utils/subjectIdentity';
 import { SUBJECTS } from '@/Utils/Subjects';
 
 /*
@@ -48,6 +48,7 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
   const [isGenerating, setIsGenerating] = useState(false);
   const [activeTab, setActiveTab] = useState('general');
   const [selectedSemesters, setSelectedSemesters] = useState([1, 2, 3, 4, 5, 6]);
+  const [regularitySemester, setRegularitySemester] = useState(1);
 
   useEffect(() => {
     const handleKeyDown = (e) => { if (e.key === 'Escape') onClose(); };
@@ -445,11 +446,53 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
     return rows;
   };
 
+  // Reporte de regularidad: cada alumno se evalúa contra un semestre global seleccionado.
+  // IRREGULAR si lleva cualquier materia de otro semestre (anterior o posterior).
+  const buildRegularidadRows = () => {
+    const rows = [];
+
+    students.forEach(student => {
+      const subjects = filteredData[student.matricula] || [];
+      if (subjects.length === 0) return;
+
+      // Deduplicar por clave/nombre para no contar dos veces una materia recursada
+      const seen = new Set();
+      const fueraDeSemestre = [];
+
+      subjects.forEach(sub => {
+        const clave = getSubjectKeyFromRow(sub);
+        const name = getSubjectNameFromRow(sub) || sub['Nombre de la materia'] || '';
+        const key = clave || name;
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+
+        const semester = getSubjectSemesterFromRow(sub);
+        // Materias sin semestre identificado se ignoran para el estatus
+        if (!semester || semester === regularitySemester) return;
+
+        fueraDeSemestre.push(`${name || clave} (Sem ${semester})`);
+      });
+
+      rows.push({
+        'Matrícula': student.matricula,
+        'Nombre': student.fullName,
+        'Tutor': student.tutor || '',
+        'Semestre evaluado': regularitySemester,
+        'Estatus': fueraDeSemestre.length > 0 ? 'IRREGULAR' : 'REGULAR',
+        '# Materias fuera de semestre': fueraDeSemestre.length,
+        'Materias fuera de semestre': fueraDeSemestre.join('; '),
+      });
+    });
+
+    return rows;
+  };
+
   const generateExcel = () => {
     setIsGenerating(true);
     try {
       const isSemestral = activeTab === 'semestral';
-      const rows = isSemestral ? buildSemestralRows() : buildRows();
+      const isRegularidad = activeTab === 'regularidad';
+      const rows = isRegularidad ? buildRegularidadRows() : (isSemestral ? buildSemestralRows() : buildRows());
       if (rows.length === 0) { alert('No hay datos para exportar con los filtros seleccionados'); return; }
       const cleanRows = rows.map(r => { const clone = { ...r }; delete clone.__bgColor; delete clone._noMencion; return clone; });
       const headers = [];
@@ -470,7 +513,7 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
         };
       });
       // Colorear nombre (solo para reporte general)
-      if (!isSemestral) {
+      if (activeTab === 'general') {
         rows.forEach((r, i) => {
           const rowIndex = i + 1; // data row
           const nameIdx = headers.indexOf('Nombre');
@@ -484,9 +527,19 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
         });
       }
       const wb = XLSX.utils.book_new();
-      ws['!cols'] = headers.map(()=>({ wch: isSemestral ? 20 : 18 }));
-      XLSX.utils.book_append_sheet(wb, ws, isSemestral ? 'Reporte Semestral' : 'Reporte');
-      XLSX.writeFile(wb, `${isSemestral ? 'reporte_semestral' : 'reporte_monitoreos'}_${Date.now()}.xlsx`, { bookType:'xlsx', type:'binary' });
+      ws['!cols'] = headers.map((h) => {
+        if (isRegularidad) {
+          if (h === 'Nombre') return { wch: 28 };
+          if (h === 'Tutor') return { wch: 22 };
+          if (h === 'Materias fuera de semestre') return { wch: 60 };
+          return { wch: 18 };
+        }
+        return { wch: isSemestral ? 20 : 18 };
+      });
+      const sheetName = isRegularidad ? 'Regularidad' : (isSemestral ? 'Reporte Semestral' : 'Reporte');
+      const filePrefix = isRegularidad ? `reporte_regularidad_sem${regularitySemester}` : (isSemestral ? 'reporte_semestral' : 'reporte_monitoreos');
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      XLSX.writeFile(wb, `${filePrefix}_${Date.now()}.xlsx`, { bookType:'xlsx', type:'binary' });
     } finally {
       setIsGenerating(false);
     }
@@ -516,6 +569,16 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
             }`}
           >
             Semestral
+          </button>
+          <button
+            onClick={() => setActiveTab('regularidad')}
+            className={`pb-2 text-sm font-semibold transition-colors ${
+              activeTab === 'regularidad'
+                ? 'text-blue-600 border-b-2 border-blue-600'
+                : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            }`}
+          >
+            Regularidad
           </button>
         </div>
 
@@ -668,6 +731,34 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
             </div>
             <p className="text-xs text-gray-400 mt-2">
               Se generará una fila por cada alumno + plan de estudios. Si un alumno tiene materias de dos planes, aparecerá en dos filas.
+            </p>
+          </div>
+        )}
+
+        {activeTab === 'regularidad' && (
+          <div className="mb-4 p-3 rounded border border-gray-200 dark:border-gray-700">
+            <h3 className="font-semibold mb-2">Semestre que están cursando</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+              Todos los alumnos se evalúan contra el semestre seleccionado. Un alumno es <strong>IRREGULAR</strong> si lleva
+              cualquier materia de otro semestre (anterior o posterior); si todas sus materias son de este semestre es <strong>REGULAR</strong>.
+            </p>
+            <div className="flex flex-wrap gap-4">
+              {[1, 2, 3, 4, 5, 6].map(sem => (
+                <label key={sem} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="regularitySemester"
+                    value={sem}
+                    checked={regularitySemester === sem}
+                    onChange={() => setRegularitySemester(sem)}
+                  />
+                  Semestre {sem}
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-gray-400 mt-2">
+              Se generará una fila por alumno con su estatus y el detalle de las materias fuera de semestre.
+              Las materias que no se puedan identificar en el plan de estudios se ignoran para el estatus.
             </p>
           </div>
         )}
