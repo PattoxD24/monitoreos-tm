@@ -1,7 +1,8 @@
 "use client";
 import { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx-js-style';
-import { getPlanDeEstudiosFromRow, getSubjectSemester, getSubjectKeyFromRow, getSubjectSemesterFromRow, getSubjectNameFromRow } from '@/Utils/subjectIdentity';
+import { getPlanDeEstudiosFromRow, getSubjectSemester, getSubjectKeyFromRow, getSubjectSemesterFromRow, getSubjectNameFromRow, getPonderationsForRow } from '@/Utils/subjectIdentity';
+import { computeSubjectStatus } from '@/Utils/predictions';
 import { SUBJECTS } from '@/Utils/Subjects';
 
 /*
@@ -36,7 +37,7 @@ const STATUS_OPTIONS = [
   { key: 'todos', label: 'Todos' }
 ];
 
-export default function ReportModal({ visible, onClose, students, filteredData, calculateSortingCriteria }) {
+export default function ReportModal({ visible, onClose, students, filteredData, calculateSortingCriteria, ponderationData }) {
   const [selectedColors, setSelectedColors] = useState(['todos']);
   const [selectedStatuses, setSelectedStatuses] = useState(['todos']);
   const [faltasMode, setFaltasMode] = useState('ninguna'); // 'todas' | 'porMateria' | 'ninguna'
@@ -487,9 +488,155 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
     return rows;
   };
 
+  // Conteo de incidencias (NE/SD en actividades A#) y faltas de un conjunto de materias.
+  // Si una materia tiene Ponderado 'SD' sin marcas SD en actividades, cuenta 1 SD.
+  const countIncidences = (subjects) => {
+    let ne = 0, sd = 0, faltas = 0;
+    (subjects || []).forEach(s => {
+      let hasActivitySD = false;
+      Object.keys(s).forEach(col => {
+        if (!/^A\d+$/.test(col)) return;
+        const v = String(s[col] || '').trim();
+        if (v === 'NE') ne++;
+        else if (v === 'SD') { sd++; hasActivitySD = true; }
+      });
+      if (s.Ponderado === 'SD' && !hasActivitySD) sd++;
+      faltas += parseFloat(s['Faltas del alumno']) || 0;
+    });
+    return { ne, sd, faltas };
+  };
+
+  // Semáforo por materia + casos críticos (mismo motor de la zona de riesgos)
+  const RIESGO_COLORS = {
+    ALTO: 'C00000',
+    MEDIO: 'BF8F00',
+    BAJO: '2E7D32',
+  };
+
+  const buildSemaforoData = () => {
+    // Hoja 1: agregado por materia (incidencias totales)
+    const groups = {};
+    students.forEach(student => {
+      (filteredData[student.matricula] || []).forEach(row => {
+        const clave = getSubjectKeyFromRow(row);
+        const name = getSubjectNameFromRow(row) || row['Nombre de la materia'] || '';
+        const key = clave || name;
+        if (!key) return;
+        if (!groups[key]) groups[key] = { name: name || clave, subjects: [] };
+        groups[key].subjects.push(row);
+      });
+    });
+
+    const materiaRows = Object.values(groups).map(g => {
+      const { ne, sd, faltas } = countIncidences(g.subjects);
+      const riesgo = (ne >= 30 || sd >= 3) ? 'ALTO'
+        : (ne >= 15 || sd >= 1 || faltas >= 5) ? 'MEDIO'
+        : 'BAJO';
+      return { Materia: g.name, NE: ne, Faltas: faltas, SD: sd, Riesgo: riesgo };
+    }).filter(r => (r.NE + r.SD + r.Faltas) > 0)
+      .sort((a, b) => b.NE - a.NE || b.SD - a.SD);
+
+    // Hojas 2 y 3: alumnos con al menos una materia en riesgo (computeSubjectStatus)
+    const resumenRows = [];
+    const detalleRows = [];
+
+    students.forEach(student => {
+      const subjects = filteredData[student.matricula] || [];
+      const enRiesgo = [];
+
+      subjects.forEach(row => {
+        const status = computeSubjectStatus(row, getPonderationsForRow(row, ponderationData));
+        if (status.statusText === 'OK') return;
+        enRiesgo.push({ row, status });
+      });
+
+      if (enRiesgo.length === 0) return;
+
+      const { ne, sd, faltas } = countIncidences(subjects);
+      resumenRows.push({
+        'Matrícula': student.matricula,
+        'Nombre': student.fullName,
+        'Tutor': student.tutor || '',
+        '# NE': ne,
+        '# SD': sd,
+        '# Faltas': faltas,
+        'Materias en riesgo': enRiesgo.length,
+        'Acción sugerida': sd > 0 ? 'Cita urgente con tutor' : 'Asesoría obligatoria',
+      });
+
+      enRiesgo.forEach(({ row, status }) => {
+        const faltasAlumno = parseFloat(row['Faltas del alumno']) || 0;
+        const limiteFaltas = parseFloat(row['Límite de faltas']) || 1;
+        const neAlumno = parseFloat(row['NE alumno']) || 0;
+        const limiteNE = parseFloat(row['Límite de NE']) || 1;
+        detalleRows.push({
+          'Matrícula': student.matricula,
+          'Nombre': student.fullName,
+          'Materia': getSubjectNameFromRow(row) || row['Nombre de la materia'] || '',
+          'Status': status.statusText,
+          'Motivo': status.reason,
+          'Ponderado': row.Ponderado === 'NP' ? 'NP' : (parseFloat(row.Ponderado) || 0),
+          'Pred. Máx': status.maxPrediction !== undefined ? Math.round(status.maxPrediction) : '-',
+          'Faltas': faltasAlumno,
+          'Lím. Faltas': limiteFaltas,
+          '% Faltas': ((faltasAlumno / limiteFaltas) * 100).toFixed(2),
+          'NE': neAlumno,
+          'Lím. NE': limiteNE,
+          '% NE': ((neAlumno / limiteNE) * 100).toFixed(2),
+        });
+      });
+    });
+
+    return { materiaRows, resumenRows, detalleRows };
+  };
+
+  // Hoja con encabezados estilizados; colorea la columna Riesgo si existe
+  const appendSemaforoSheet = (wb, rows, sheetName, colWidths) => {
+    const headers = [];
+    rows.forEach(r => Object.keys(r).forEach(k => { if (!headers.includes(k)) headers.push(k); }));
+    const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+    headers.forEach((_, idx) => {
+      const ref = XLSX.utils.encode_cell({ r: 0, c: idx });
+      if (ws[ref]) ws[ref].s = {
+        font: { bold: true, color: { rgb: 'FFFFFF' } },
+        fill: { patternType: 'solid', fgColor: { rgb: '1E3A8A' } },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: { top: { style: 'thin', color: { rgb: 'FFFFFF' } }, bottom: { style: 'thin', color: { rgb: 'FFFFFF' } }, left: { style: 'thin', color: { rgb: 'FFFFFF' } }, right: { style: 'thin', color: { rgb: 'FFFFFF' } } }
+      };
+    });
+    const riesgoIdx = headers.indexOf('Riesgo');
+    if (riesgoIdx !== -1) {
+      rows.forEach((r, i) => {
+        const ref = XLSX.utils.encode_cell({ r: i + 1, c: riesgoIdx });
+        if (ws[ref] && RIESGO_COLORS[r.Riesgo]) {
+          ws[ref].s = { font: { bold: true, color: { rgb: RIESGO_COLORS[r.Riesgo] } }, alignment: { horizontal: 'center' } };
+        }
+      });
+    }
+    ws['!cols'] = headers.map((h, i) => ({ wch: (colWidths && colWidths[i]) || 18 }));
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  };
+
+  const generateSemaforoExcel = () => {
+    const { materiaRows, resumenRows, detalleRows } = buildSemaforoData();
+    if (materiaRows.length === 0 && resumenRows.length === 0) {
+      alert('No hay datos para exportar con los filtros seleccionados');
+      return;
+    }
+    const wb = XLSX.utils.book_new();
+    appendSemaforoSheet(wb, materiaRows, 'Semáforo por materia', [35, 8, 10, 8, 10]);
+    appendSemaforoSheet(wb, resumenRows, 'Casos críticos', [12, 28, 22, 8, 8, 10, 18, 24]);
+    appendSemaforoSheet(wb, detalleRows, 'Detalle crítico', [12, 28, 30, 14, 32, 10, 10, 8, 10, 10, 8, 10, 10]);
+    XLSX.writeFile(wb, `reporte_semaforo_${Date.now()}.xlsx`, { bookType: 'xlsx', type: 'binary' });
+  };
+
   const generateExcel = () => {
     setIsGenerating(true);
     try {
+      if (activeTab === 'semaforo') {
+        generateSemaforoExcel();
+        return;
+      }
       const isSemestral = activeTab === 'semestral';
       const isRegularidad = activeTab === 'regularidad';
       const rows = isRegularidad ? buildRegularidadRows() : (isSemestral ? buildSemestralRows() : buildRows());
@@ -579,6 +726,16 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
             }`}
           >
             Regularidad
+          </button>
+          <button
+            onClick={() => setActiveTab('semaforo')}
+            className={`pb-2 text-sm font-semibold transition-colors ${
+              activeTab === 'semaforo'
+                ? 'text-blue-600 border-b-2 border-blue-600'
+                : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            }`}
+          >
+            Semáforo
           </button>
         </div>
 
@@ -760,6 +917,22 @@ export default function ReportModal({ visible, onClose, students, filteredData, 
               Se generará una fila por alumno con su estatus y el detalle de las materias fuera de semestre.
               Las materias que no se puedan identificar en el plan de estudios se ignoran para el estatus.
             </p>
+          </div>
+        )}
+
+        {activeTab === 'semaforo' && (
+          <div className="mb-4 p-3 rounded border border-gray-200 dark:border-gray-700">
+            <h3 className="font-semibold mb-2">Semáforo de Materias y Posibles Bajas</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+              Se genera un Excel con 3 hojas usando los alumnos actualmente filtrados en pantalla:
+            </p>
+            <ul className="text-xs text-gray-500 dark:text-gray-400 list-disc pl-5 space-y-1">
+              <li><strong>Semáforo por materia:</strong> incidencias totales de NE, Faltas y SD por materia, con nivel de riesgo
+                (ALTO: NE ≥ 30 o SD ≥ 3 · MEDIO: NE ≥ 15 o SD ≥ 1 o Faltas ≥ 5 · BAJO: el resto).</li>
+              <li><strong>Casos críticos:</strong> alumnos con al menos una materia en riesgo (mismo criterio de la zona de riesgos),
+                con # NE, # SD, # Faltas y acción sugerida (Cita urgente con tutor si tiene SD; si no, Asesoría obligatoria).</li>
+              <li><strong>Detalle crítico:</strong> una fila por alumno-materia en riesgo, con status, motivo, ponderado, predicción máxima, faltas y NE.</li>
+            </ul>
           </div>
         )}
 

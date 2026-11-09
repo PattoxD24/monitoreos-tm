@@ -524,6 +524,7 @@ export default function Home() {
         students={filteredStudents}
         filteredData={filteredData}
         calculateSortingCriteria={calculateSortingCriteria}
+        ponderationData={ponderationData}
       />
       <main className={`flex-1 p-8 pb-20 min-h-screen sm:p-20 transition-all duration-300 bg-gray-50 dark:bg-gray-800 ${showColumnSelector ? 'ml-64' : 'ml-16'}`}>
         <div className="flex flex-col gap-8 items-center sm:items-start w-full">
