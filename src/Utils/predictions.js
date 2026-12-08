@@ -67,6 +67,21 @@ export function detectFlags(row) {
   return { hasNP, hasSD, hasDA };
 }
 
+// Detecta si la actividad de examen final (sufijo de ponderación 'ef') ya tiene
+// cualquier valor capturado (número, NP, SD, NE, DA). En ese caso la materia se
+// considera "cerrada" y los status de alerta temprana dejan de aplicar.
+function hasFinalExamGrade(row, ponderations) {
+  if (!row || !ponderations) return false;
+  return Object.keys(ponderations).some((act) => {
+    if (!/^A\d+$/.test(act)) return false;
+    const match = String(ponderations[act] ?? '').trim().match(/([a-zA-Z]+)$/);
+    if (!match || match[1].toLowerCase() !== 'ef') return false;
+    const raw = row[act];
+    const value = typeof raw === 'string' ? raw.replace(/\s/g, '') : raw;
+    return value !== undefined && value !== null && value !== '';
+  });
+}
+
 // Compute status for a subject using prediction and business rules
 // Returns { statusText, reason, maxPrediction }
 export function computeSubjectStatus(row, ponderations) {
@@ -91,6 +106,7 @@ export function computeSubjectStatus(row, ponderations) {
   }
 
   const maxPrediction = calculateMaxPredictionForRow(row, ponderations);
+  const finalExamDone = hasFinalExamGrade(row, ponderations);
 
   // SD: la materia pasa a "Sin derecho" y debe recursar automáticamente.
   if (hasSD) {
@@ -111,12 +127,12 @@ export function computeSubjectStatus(row, ponderations) {
   // (ya no alcanza en ordinario) se evalúan ANTES que Peligro (recuperable).
   const alsoExtraordinario = maxPrediction >= 50 && maxPrediction < 70;
 
-  // Faltas/NE altos (>= 80%)
-  if (porcentajeFaltas >= 80) {
+  // Faltas/NE altos (>= 80%). Si el examen final ya se capturó, no aplican.
+  if (!finalExamDone && porcentajeFaltas >= 80) {
     return { statusText: 'Faltas', reason: 'Faltas ≥ 80%', maxPrediction, alsoExtraordinario };
   }
 
-  if (porcentajeNE >= 80) {
+  if (!finalExamDone && porcentajeNE >= 80) {
     return { statusText: 'NE', reason: 'NE ≥ 80%', maxPrediction, alsoExtraordinario };
   }
 
@@ -127,12 +143,13 @@ export function computeSubjectStatus(row, ponderations) {
 
   // Peligro de recursar: ponderado actual < 60 y predicción máxima < 80.
   // Aquí la predicción ya es >= 70 (si no, habría salido como Extraordinario).
-  if (ponderadoNumerico < 60 && maxPrediction < 80) {
+  // Si el examen final ya se capturó, la alerta temprana deja de aplicar.
+  if (!finalExamDone && ponderadoNumerico < 60 && maxPrediction < 80) {
     return { statusText: 'Peligro', reason: 'Ponderado < 60 y Pred. Máx < 80', maxPrediction };
   }
 
   // Bajo promedio (antes "Peligro" leve): indicadores altos pero no entra a reglas superiores
-  if (ponderadoNumerico < 70) {
+  if (!finalExamDone && ponderadoNumerico < 70) {
     return { statusText: 'Bajo promedio', reason: 'Ponderado < 70', maxPrediction };
   }
 
