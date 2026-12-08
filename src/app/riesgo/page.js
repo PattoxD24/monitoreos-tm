@@ -201,16 +201,20 @@ export default function RiesgoPage() {
         else if (status.statusText === 'NE') hasNE = true;
         else if (status.statusText === 'Bajo promedio') hasBajoPromedio = true;
         else if (status.statusText === 'Extraordinario') hasExtraordinario = true;
+
+        // La proyección a extraordinario también cuenta para el badge de extraordinario
+        if (status.alsoExtraordinario) hasExtraordinario = true;
       });
 
-      // Contar según prioridad por alumno: NP > Recursar > Peligro > Bajo promedio > Extraordinario
+      // Contar cada status de forma independiente: un alumno se suma a un badge si tiene
+      // al menos una materia con ese status (puede aparecer en varios badges a la vez).
       if (hasNP) npCount++;
-      else if (hasRecursar) recursarCount++;
-      else if (hasPeligro) peligroCount++;
-      else if (hasFaltas) faltasCount++;
-      else if (hasNE) neCountLocal++;
-      else if (hasBajoPromedio) bajoPromedioCount++;
-      else if (hasExtraordinario) extraordinarioCount++;
+      if (hasRecursar) recursarCount++;
+      if (hasPeligro) peligroCount++;
+      if (hasFaltas) faltasCount++;
+      if (hasNE) neCountLocal++;
+      if (hasBajoPromedio) bajoPromedioCount++;
+      if (hasExtraordinario) extraordinarioCount++;
     });
 
     return { peligroCount, recursarCount, npCount, extraordinarioCount, bajoPromedioCount, faltasCount, neCountLocal };
