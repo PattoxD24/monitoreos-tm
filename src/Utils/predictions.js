@@ -107,18 +107,22 @@ export function computeSubjectStatus(row, ponderations) {
     return { statusText: 'Recursar', reason: 'Predicción máxima < 50', maxPrediction };
   }
 
+  // Si la materia llega hasta aquí con predicción 50-69.9, proyecta a extraordinario
+  // (DA y SD ya recursaron antes, por lo que no aplican como bloqueo).
+  const alsoExtraordinario = maxPrediction >= 50 && maxPrediction < 70;
+
   // Peligro de recursar: ponderado actual < 60 y predicción máxima < 80
   if (ponderadoNumerico < 60 && maxPrediction < 80) {
-    return { statusText: 'Peligro', reason: 'Ponderado < 60 y Pred. Máx < 80', maxPrediction };
+    return { statusText: 'Peligro', reason: 'Ponderado < 60 y Pred. Máx < 80', maxPrediction, alsoExtraordinario };
   }
 
   // Separate statuses for high Faltas and NE (>= 80%)
   if (porcentajeFaltas >= 80) {
-    return { statusText: 'Faltas', reason: 'Faltas ≥ 80%', maxPrediction };
+    return { statusText: 'Faltas', reason: 'Faltas ≥ 80%', maxPrediction, alsoExtraordinario };
   }
 
   if (porcentajeNE >= 80) {
-    return { statusText: 'NE', reason: 'NE ≥ 80%', maxPrediction };
+    return { statusText: 'NE', reason: 'NE ≥ 80%', maxPrediction, alsoExtraordinario };
   }
 
   // Extraordinario: predicción máxima entre 50 y 69.9. DA y SD ya recursaron antes.

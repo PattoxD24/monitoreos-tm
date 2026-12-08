@@ -100,7 +100,13 @@ export default function RiesgoPage() {
               ? 'bg-indigo-100 border-indigo-500 text-indigo-700'
               : 'bg-blue-100 border-blue-500 text-blue-700'; // Bajo promedio
 
-          if (statusFilter === 'todos' || status.statusText.toLowerCase() === statusFilter.toLowerCase()) {
+          const matchesStatusFilter = statusFilter === 'todos'
+            || status.statusText.toLowerCase() === statusFilter.toLowerCase()
+            // El filtro de extraordinario también incluye materias cuyo status principal
+            // es Faltas/NE/Peligro pero que proyectan a extraordinario
+            || (statusFilter === 'extraordinario' && status.alsoExtraordinario);
+
+          if (matchesStatusFilter) {
             materiasEnRiesgo.push({
               nombreMateria,
               ponderado,
@@ -114,6 +120,7 @@ export default function RiesgoPage() {
               porcentajeNE,
               statusClass,
               statusText: status.statusText,
+              alsoExtraordinario: status.alsoExtraordinario,
               maxPrediction: status.maxPrediction,
               reason: status.reason,
             });
@@ -535,9 +542,9 @@ export default function RiesgoPage() {
                             }`}>
                               {materia.statusText}
                             </span>
-                            {materia.statusText === "Peligro" && materia.maxPrediction >= 50 && materia.maxPrediction < 70 && (
+                            {materia.alsoExtraordinario && (
                               <span className="block mt-1 inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-orange-100 border border-orange-500 text-orange-700">
-                                Proyecta a Extraordinario
+                                Extraordinario
                               </span>
                             )}
                           </td>
