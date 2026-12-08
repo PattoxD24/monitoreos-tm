@@ -244,7 +244,7 @@ export default function RiesgoPage() {
       const consolidadoRows = [];
 
       riesgoStudents.forEach(student => {
-        const statusOrder = ['NP', 'Recursar', 'Peligro', 'Faltas', 'NE', 'Bajo promedio', 'Extraordinario'];
+        const statusOrder = ['NP', 'Recursar', 'Faltas', 'NE', 'Extraordinario', 'Peligro', 'Bajo promedio'];
         const counts = {
           NP: 0, Recursar: 0, Peligro: 0, Extraordinario: 0,
           'Bajo promedio': 0, Faltas: 0, NE: 0,
@@ -254,8 +254,7 @@ export default function RiesgoPage() {
         student.materiasEnRiesgo.forEach(materia => {
           counts[materia.statusText] = (counts[materia.statusText] || 0) + 1;
 
-          const proyectaExtra = materia.statusText === 'Peligro' &&
-            materia.maxPrediction >= 50 && materia.maxPrediction < 70;
+          const proyectaExtra = materia.alsoExtraordinario === true;
 
           materiaRows.push({
             'Matrícula': student.matricula,
